@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   Image,
   KeyboardAvoidingView,
   Platform,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -21,6 +22,9 @@ import { useRouter } from 'expo-router';
 
 export default function CreateOffer() {
   const [product, setProduct] = useState('');
+  const [category, setCategory] = useState('');
+  const [categories, setCategories] = useState<any[]>([]);
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [quantity, setQuantity] = useState('');
   const [unit, setUnit] = useState('kg');
   const [price, setPrice] = useState('');
@@ -32,6 +36,19 @@ export default function CreateOffer() {
   const [loading, setLoading] = useState(false);
   const { user } = useAuth();
   const router = useRouter();
+
+  useEffect(() => {
+    loadCategories();
+  }, []);
+
+  const loadCategories = async () => {
+    try {
+      const data = await api.getCategories();
+      setCategories(data);
+    } catch (error) {
+      console.error('Failed to load categories:', error);
+    }
+  };
 
   const requestLocationPermission = async () => {
     const { status } = await Location.requestForegroundPermissionsAsync();
@@ -95,7 +112,7 @@ export default function CreateOffer() {
   };
 
   const handleSubmit = async () => {
-    if (!product || !quantity || !price) {
+    if (!product || !category || !quantity || !price) {
       Alert.alert('Erreur', 'Veuillez remplir tous les champs obligatoires');
       return;
     }
@@ -115,6 +132,7 @@ export default function CreateOffer() {
       await api.createOffer(
         {
           product,
+          category,
           quantity: parseFloat(quantity),
           unit,
           price_per_unit: parseFloat(price),
@@ -131,6 +149,7 @@ export default function CreateOffer() {
       
       // Reset form
       setProduct('');
+      setCategory('');
       setQuantity('');
       setPrice('');
       setDescription('');
@@ -164,6 +183,70 @@ export default function CreateOffer() {
               value={product}
               onChangeText={setProduct}
             />
+
+            <Text style={styles.label}>Catégorie *</Text>
+            <TouchableOpacity
+              style={styles.categoryButton}
+              onPress={() => setShowCategoryModal(true)}
+            >
+              {category ? (
+                <View style={styles.categoryButtonContent}>
+                  <Text style={styles.categoryIcon}>
+                    {categories.find((c: any) => c.id === category)?.icon}
+                  </Text>
+                  <Text style={styles.categoryButtonText}>
+                    {categories.find((c: any) => c.id === category)?.name}
+                  </Text>
+                </View>
+              ) : (
+                <Text style={styles.categoryPlaceholder}>Choisir une catégorie</Text>
+              )}
+              <Ionicons name="chevron-down" size={20} color="#999" />
+            </TouchableOpacity>
+
+            <Modal
+              visible={showCategoryModal}
+              animationType="slide"
+              transparent
+              onRequestClose={() => setShowCategoryModal(false)}
+            >
+              <View style={styles.modalOverlay}>
+                <View style={styles.modalContent}>
+                  <View style={styles.modalHeader}>
+                    <Text style={styles.modalTitle}>Choisir une catégorie</Text>
+                    <TouchableOpacity onPress={() => setShowCategoryModal(false)}>
+                      <Ionicons name="close" size={24} color="#000" />
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView>
+                    {categories.map((cat: any) => (
+                      <TouchableOpacity
+                        key={cat.id}
+                        style={[
+                          styles.categoryOption,
+                          category === cat.id && styles.categoryOptionActive,
+                        ]}
+                        onPress={() => {
+                          setCategory(cat.id);
+                          setShowCategoryModal(false);
+                        }}
+                      >
+                        <Text style={styles.categoryOptionIcon}>{cat.icon}</Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.categoryOptionName}>{cat.name}</Text>
+                          <Text style={styles.categoryOptionSub}>
+                            {cat.subcategories.join(', ')}
+                          </Text>
+                        </View>
+                        {category === cat.id && (
+                          <Ionicons name="checkmark-circle" size={24} color="#006400" />
+                        )}
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                </View>
+              </View>
+            </Modal>
 
             <View style={styles.row}>
               <View style={{ flex: 1, marginRight: 8 }}>
@@ -405,5 +488,84 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 18,
     fontWeight: '700',
+  },
+  categoryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    height: 48,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#E0E0E0',
+  },
+  categoryButtonContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  categoryIcon: {
+    fontSize: 24,
+  },
+  categoryButtonText: {
+    fontSize: 16,
+    color: '#000',
+    fontWeight: '600',
+  },
+  categoryPlaceholder: {
+    fontSize: 16,
+    color: '#999',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalContent: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '80%',
+    padding: 24,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 24,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#000',
+  },
+  categoryOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 16,
+    borderRadius: 12,
+    marginBottom: 8,
+    backgroundColor: '#F9F9F9',
+    gap: 12,
+  },
+  categoryOptionActive: {
+    backgroundColor: '#E8F5E9',
+    borderWidth: 2,
+    borderColor: '#006400',
+  },
+  categoryOptionIcon: {
+    fontSize: 32,
+  },
+  categoryOptionName: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#000',
+    marginBottom: 2,
+  },
+  categoryOptionSub: {
+    fontSize: 12,
+    color: '#666',
   },
 });

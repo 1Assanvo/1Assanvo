@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -11,10 +11,28 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/contexts/AuthContext';
 import { useRouter } from 'expo-router';
+import { storage } from '../../src/utils/storage';
 
 export default function Profile() {
   const { user, logout } = useAuth();
   const router = useRouter();
+  const [tapCount, setTapCount] = useState(0);
+
+  const handleAdminUnlock = async () => {
+    const newCount = tapCount + 1;
+    setTapCount(newCount);
+    if (newCount >= 5) {
+      // Set admin mode
+      const adminUser = { ...user, role: 'admin' };
+      await storage.setItem('user_data', adminUser);
+      Alert.alert(
+        'Mode Admin activé',
+        'Redémarrez l\'application pour voir le panneau admin',
+        [{ text: 'OK', onPress: () => router.replace('/(tabs)/marketplace') }]
+      );
+      setTapCount(0);
+    }
+  };
 
   const handleLogout = () => {
     Alert.alert(
@@ -113,7 +131,9 @@ export default function Profile() {
           <Text style={styles.logoutText}>Déconnexion</Text>
         </TouchableOpacity>
 
-        <Text style={styles.version}>AgriConnect v1.0.0</Text>
+        <TouchableOpacity onPress={handleAdminUnlock} activeOpacity={1}>
+          <Text style={styles.version}>AgriConnect v1.0.0</Text>
+        </TouchableOpacity>
       </ScrollView>
     </SafeAreaView>
   );

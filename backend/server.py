@@ -31,6 +31,17 @@ def serialize_doc(doc):
         doc['_id'] = str(doc['_id'])
     return doc
 
+# ===================== CATEGORIES =====================
+
+CATEGORIES = [
+    {"id": "fruits", "name": "Fruits", "icon": "🍌", "subcategories": ["Bananes", "Ananas", "Mangues", "Papayes", "Oranges", "Avocats"]},
+    {"id": "legumes", "name": "Légumes", "icon": "🥬", "subcategories": ["Tomates", "Oignons", "Piments", "Aubergines", "Gombo", "Choux"]},
+    {"id": "cereales", "name": "Céréales", "icon": "🌾", "subcategories": ["Maïs", "Riz", "Mil", "Sorgho"]},
+    {"id": "tubercules", "name": "Tubercules", "icon": "🥔", "subcategories": ["Manioc", "Igname", "Patate douce", "Taro"]},
+    {"id": "legumineuses", "name": "Légumineuses", "icon": "🥜", "subcategories": ["Arachides", "Haricots", "Soja", "Niébé"]},
+    {"id": "cultures_rente", "name": "Cultures de rente", "icon": "☕", "subcategories": ["Cacao", "Café", "Anacarde", "Coton", "Hévéa"]},
+]
+
 # ===================== MODELS =====================
 
 class UserRegistration(BaseModel):
@@ -56,6 +67,7 @@ class UserProfile(BaseModel):
 
 class OfferCreate(BaseModel):
     product: str
+    category: str  # Category ID from CATEGORIES list
     quantity: float
     unit: str  # 'kg', 'tonnes', 'sacs'
     price_per_unit: float
@@ -67,6 +79,7 @@ class OfferCreate(BaseModel):
 
 class OfferUpdate(BaseModel):
     product: Optional[str] = None
+    category: Optional[str] = None
     quantity: Optional[float] = None
     price_per_unit: Optional[float] = None
     status: Optional[str] = None
@@ -187,6 +200,13 @@ async def get_current_user(user_id: str):
     except:
         raise HTTPException(status_code=400, detail="Invalid user ID")
 
+# ===================== CATEGORY ENDPOINTS =====================
+
+@api_router.get("/categories")
+async def get_categories():
+    """Get all product categories"""
+    return CATEGORIES
+
 # ===================== OFFER ENDPOINTS =====================
 
 @api_router.post("/offers")
@@ -212,24 +232,48 @@ async def create_offer(offer_data: OfferCreate, user_id: str):
 async def get_offers(
     status: Optional[str] = 'active',
     product: Optional[str] = None,
+    category: Optional[str] = None,
     min_price: Optional[float] = None,
-    max_price: Optional[float] = None
+    max_price: Optional[float] = None,
+    min_quantity: Optional[float] = None,
+    sort_by: Optional[str] = 'date',  # 'date', 'price_low', 'price_high', 'quantity'
+    location: Optional[str] = None
 ):
-    """Get all offers with optional filters"""
+    """Get all offers with advanced filters"""
     query = {}
     
     if status:
         query['status'] = status
     if product:
         query['product'] = {'$regex': product, '$options': 'i'}
+    if category:
+        query['category'] = category
     if min_price is not None or max_price is not None:
         query['price_per_unit'] = {}
         if min_price is not None:
             query['price_per_unit']['$gte'] = min_price
         if max_price is not None:
             query['price_per_unit']['$lte'] = max_price
+    if min_quantity is not None:
+        query['quantity'] = {'$gte': min_quantity}
+    if location:
+        query['location.address'] = {'$regex': location, '$options': 'i'}
     
-    offers = await db.offers.find(query).sort('created_at', -1).to_list(100)
+    # Determine sort order
+    sort_field = 'created_at'
+    sort_direction = -1  # descending
+    
+    if sort_by == 'price_low':
+        sort_field = 'price_per_unit'
+        sort_direction = 1
+    elif sort_by == 'price_high':
+        sort_field = 'price_per_unit'
+        sort_direction = -1
+    elif sort_by == 'quantity':
+        sort_field = 'quantity'
+        sort_direction = -1
+    
+    offers = await db.offers.find(query).sort(sort_field, sort_direction).to_list(100)
     return [serialize_doc(offer) for offer in offers]
 
 @api_router.get("/offers/my/{user_id}")
@@ -391,11 +435,12 @@ async def update_order_status(order_id: str, status_update: OrderStatusUpdate, u
 
 @api_router.get("/admin/dashboard")
 async def get_admin_dashboard():
-    """Get admin dashboard metrics"""
+    """Get admin dashboard metrics with detailed data"""
     # Total users
     total_users = await db.users.count_documents({})
     farmers = await db.users.count_documents({"role": "farmer"})
     buyers = await db.users.count_documents({"role": "buyer"})
+    verified_users = await db.users.count_documents({"verified": True})
     
     # Total offers
     total_offers = await db.offers.count_documents({})
@@ -406,14 +451,49 @@ async def get_admin_dashboard():
     total_orders = len(orders)
     gmv = sum(order['total'] for order in orders)
     
+    # Orders by status
+    orders_in_progress = len([o for o in orders if o['status'] in ['pending', 'confirmed', 'paid', 'in_transit']])
+    orders_completed = len([o for o in orders if o['status'] in ['delivered', 'completed']])
+    
+    # Delivery rate
+    delivered = len([o for o in orders if o['status'] in ['delivered', 'completed']])
+    delivery_rate = (delivered / total_orders * 100) if total_orders > 0 else 0
+    
+    # GMV last 7 days breakdown
+    now = datetime.utcnow()
+    gmv_7days = []
+    for i in range(6, -1, -1):
+        day_start = (now - timedelta(days=i)).replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        day_orders = [o for o in orders if isinstance(o.get('created_at'), datetime) 
+                     and day_start <= o['created_at'] < day_end]
+        gmv_7days.append({
+            "date": day_start.strftime("%d/%m"),
+            "gmv": sum(o['total'] for o in day_orders),
+            "orders": len(day_orders)
+        })
+    
+    # Today's GMV vs Yesterday
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    yesterday_start = today_start - timedelta(days=1)
+    today_gmv = sum(o['total'] for o in orders if isinstance(o.get('created_at'), datetime) 
+                    and o['created_at'] >= today_start)
+    yesterday_gmv = sum(o['total'] for o in orders if isinstance(o.get('created_at'), datetime) 
+                        and yesterday_start <= o['created_at'] < today_start)
+    gmv_growth = ((today_gmv - yesterday_gmv) / yesterday_gmv * 100) if yesterday_gmv > 0 else 0
+    
     # Pending verifications
     pending_verifications = await db.users.count_documents({"verified": False})
+    
+    # Open disputes
+    open_disputes = await db.disputes.count_documents({"status": "open"})
     
     return {
         "users": {
             "total": total_users,
             "farmers": farmers,
-            "buyers": buyers
+            "buyers": buyers,
+            "verified": verified_users
         },
         "offers": {
             "total": total_offers,
@@ -421,10 +501,58 @@ async def get_admin_dashboard():
         },
         "orders": {
             "total": total_orders,
-            "gmv": gmv
+            "gmv": gmv,
+            "today_gmv": today_gmv,
+            "gmv_growth": round(gmv_growth, 1),
+            "in_progress": orders_in_progress,
+            "completed": orders_completed,
+            "delivery_rate": round(delivery_rate, 1)
         },
-        "pending_verifications": pending_verifications
+        "gmv_7days": gmv_7days,
+        "pending_verifications": pending_verifications,
+        "open_disputes": open_disputes
     }
+
+@api_router.get("/admin/orders/recent")
+async def get_recent_orders(limit: int = 10):
+    """Get recent orders for admin dashboard"""
+    orders = await db.orders.find().sort('created_at', -1).limit(limit).to_list(limit)
+    return [serialize_doc(order) for order in orders]
+
+@api_router.get("/admin/activity")
+async def get_activity_feed(limit: int = 20):
+    """Get platform activity feed - recent offers, orders, verifications"""
+    activities = []
+    
+    # Recent offers
+    recent_offers = await db.offers.find().sort('created_at', -1).limit(10).to_list(10)
+    for offer in recent_offers:
+        activities.append({
+            "type": "offer_created",
+            "icon": "🌾",
+            "message": f"{offer['farmer_name']} a publié {offer['quantity']} {offer['unit']} de {offer['product']}",
+            "timestamp": offer.get('created_at', datetime.utcnow())
+        })
+    
+    # Recent orders
+    recent_orders = await db.orders.find().sort('created_at', -1).limit(10).to_list(10)
+    for order in recent_orders:
+        activities.append({
+            "type": "order_created",
+            "icon": "📦",
+            "message": f"Commande #{str(order['_id'])[-6:].upper()} - {order['product']} par {order['buyer_name']}",
+            "timestamp": order.get('created_at', datetime.utcnow())
+        })
+    
+    # Sort by timestamp
+    activities.sort(key=lambda x: x['timestamp'], reverse=True)
+    
+    # Convert datetime to string for serialization
+    for activity in activities[:limit]:
+        if isinstance(activity.get('timestamp'), datetime):
+            activity['timestamp'] = activity['timestamp'].isoformat()
+    
+    return activities[:limit]
 
 @api_router.get("/admin/users/pending")
 async def get_pending_users():

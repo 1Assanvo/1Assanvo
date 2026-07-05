@@ -29,6 +29,12 @@ export const api = {
     return response.json();
   },
 
+  // Categories endpoints
+  getCategories: async () => {
+    const response = await fetch(`${BACKEND_URL}/api/categories`);
+    return response.json();
+  },
+
   // Offers endpoints
   getOffers: async (filters?: any) => {
     const params = new URLSearchParams(filters).toString();
@@ -77,6 +83,30 @@ export const api = {
   // Admin endpoints
   getDashboard: async () => {
     const response = await fetch(`${BACKEND_URL}/api/admin/dashboard`);
+    return response.json();
+  },
+
+  getRecentOrders: async (limit: number = 10) => {
+    const response = await fetch(`${BACKEND_URL}/api/admin/orders/recent?limit=${limit}`);
+    return response.json();
+  },
+
+  getActivityFeed: async (limit: number = 20) => {
+    const response = await fetch(`${BACKEND_URL}/api/admin/activity?limit=${limit}`);
+    return response.json();
+  },
+
+  getPendingUsers: async () => {
+    const response = await fetch(`${BACKEND_URL}/api/admin/users/pending`);
+    return response.json();
+  },
+
+  verifyUser: async (userId: string, verified: boolean, note?: string) => {
+    const response = await fetch(`${BACKEND_URL}/api/admin/users/verify`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: userId, verified, note }),
+    });
     return response.json();
   },
 };

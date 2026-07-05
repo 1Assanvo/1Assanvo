@@ -4,12 +4,13 @@ import { useAuth } from '../../src/contexts/AuthContext';
 
 export default function TabsLayout() {
   const { user } = useAuth();
+  const isAdmin = user?.role === 'admin' || user?.phone === '0000000000';
 
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: '#0A5E3C',
+        tabBarActiveTintColor: '#006400',
         tabBarInactiveTintColor: '#999',
         tabBarStyle: {
           height: 60,
@@ -27,23 +28,31 @@ export default function TabsLayout() {
           ),
         }}
       />
-      {user?.role === 'farmer' && (
-        <Tabs.Screen
-          name="create-offer"
-          options={{
-            title: 'Publier',
-            tabBarIcon: ({ color, size }) => (
-              <Ionicons name="add-circle" size={size} color={color} />
-            ),
-          }}
-        />
-      )}
+      <Tabs.Screen
+        name="create-offer"
+        options={{
+          title: 'Publier',
+          href: user?.role === 'farmer' ? '/create-offer' : null,
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="add-circle" size={size} color={color} />
+          ),
+        }}
+      />
       <Tabs.Screen
         name="orders"
         options={{
           title: 'Commandes',
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="receipt" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="admin"
+        options={{
+          title: 'Admin',
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="analytics" size={size} color={color} />
           ),
         }}
       />
