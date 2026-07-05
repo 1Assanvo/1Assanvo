@@ -101,12 +101,49 @@ export const api = {
     return response.json();
   },
 
-  verifyUser: async (userId: string, verified: boolean, note?: string) => {
-    const response = await fetch(`${BACKEND_URL}/api/admin/users/verify`, {
+  verifyUser: async (userId: string, verified: boolean, adminId: string, note?: string) => {
+    const response = await fetch(`${BACKEND_URL}/api/admin/users/verify?admin_id=${adminId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: userId, verified, note }),
     });
+    return response.json();
+  },
+
+  // Notifications
+  getNotifications: async (unreadOnly: boolean = false, limit: number = 50) => {
+    const response = await fetch(
+      `${BACKEND_URL}/api/admin/notifications?unread_only=${unreadOnly}&limit=${limit}`
+    );
+    return response.json();
+  },
+
+  markNotificationRead: async (notificationId: string) => {
+    const response = await fetch(
+      `${BACKEND_URL}/api/admin/notifications/${notificationId}/read`,
+      { method: 'PUT' }
+    );
+    return response.json();
+  },
+
+  markAllNotificationsRead: async () => {
+    const response = await fetch(`${BACKEND_URL}/api/admin/notifications/read-all`, {
+      method: 'PUT',
+    });
+    return response.json();
+  },
+
+  // Admin role management
+  selfPromoteAdmin: async (userId: string, adminRole: string) => {
+    const response = await fetch(
+      `${BACKEND_URL}/api/admin/self-promote/${userId}?admin_role=${adminRole}`,
+      { method: 'POST' }
+    );
+    return response.json();
+  },
+
+  getDisputes: async () => {
+    const response = await fetch(`${BACKEND_URL}/api/admin/disputes`);
     return response.json();
   },
 };

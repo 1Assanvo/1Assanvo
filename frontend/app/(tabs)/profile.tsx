@@ -12,6 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/contexts/AuthContext';
 import { useRouter } from 'expo-router';
 import { storage } from '../../src/utils/storage';
+import { api } from '../../src/api/client';
 
 export default function Profile() {
   const { user, logout } = useAuth();
@@ -22,13 +23,40 @@ export default function Profile() {
     const newCount = tapCount + 1;
     setTapCount(newCount);
     if (newCount >= 5) {
-      // Set admin mode
-      const adminUser = { ...user, role: 'admin' };
-      await storage.setItem('user_data', adminUser);
       Alert.alert(
-        'Mode Admin activé',
-        'Redémarrez l\'application pour voir le panneau admin',
-        [{ text: 'OK', onPress: () => router.replace('/(tabs)/marketplace') }]
+        'Mode Admin',
+        'Choisir un rôle admin pour la démo',
+        [
+          {
+            text: 'Super Admin',
+            onPress: async () => {
+              try {
+                const updated = await api.selfPromoteAdmin(user!._id, 'super_admin');
+                await storage.setItem('user_data', updated);
+                Alert.alert('✓ Super Admin activé', 'Accès complet au panneau admin', [
+                  { text: 'OK', onPress: () => router.replace('/(tabs)/admin') },
+                ]);
+              } catch {
+                Alert.alert('Erreur', 'Impossible d\'activer Super Admin');
+              }
+            },
+          },
+          {
+            text: 'Opérateur',
+            onPress: async () => {
+              try {
+                const updated = await api.selfPromoteAdmin(user!._id, 'operator');
+                await storage.setItem('user_data', updated);
+                Alert.alert('✓ Opérateur activé', 'Accès en lecture seule au panneau', [
+                  { text: 'OK', onPress: () => router.replace('/(tabs)/admin') },
+                ]);
+              } catch {
+                Alert.alert('Erreur', 'Impossible d\'activer Opérateur');
+              }
+            },
+          },
+          { text: 'Annuler', style: 'cancel' },
+        ]
       );
       setTapCount(0);
     }

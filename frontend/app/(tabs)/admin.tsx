@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -9,10 +9,13 @@ import {
   Image,
   Alert,
   Dimensions,
+  Modal,
+  FlatList,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../src/api/client';
+import { useAuth } from '../../src/contexts/AuthContext';
 import Svg, { Path, Circle, Line } from 'react-native-svg';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -38,15 +41,30 @@ const STATUS_LABELS: any = {
 };
 
 export default function AdminDashboard() {
+  const { user } = useAuth();
   const [dashboard, setDashboard] = useState<any>(null);
   const [recentOrders, setRecentOrders] = useState<any[]>([]);
   const [activityFeed, setActivityFeed] = useState<any[]>([]);
   const [pendingUsers, setPendingUsers] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [showNotifications, setShowNotifications] = useState(false);
   const [loading, setLoading] = useState(false);
   const [activeSection, setActiveSection] = useState<'dashboard' | 'orders' | 'users' | 'activity'>('dashboard');
+  const pollIntervalRef = useRef<any>(null);
+
+  // Determine admin role
+  const adminRole = user?.admin_role || 'operator';
+  const isSuperAdmin = adminRole === 'super_admin';
 
   useEffect(() => {
     loadData();
+    // Start polling for notifications every 15 seconds
+    loadNotifications();
+    pollIntervalRef.current = setInterval(loadNotifications, 15000);
+    return () => {
+      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+    };
   }, []);
 
   const loadData = async () => {
@@ -69,13 +87,48 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleVerifyUser = async (userId: string, verified: boolean) => {
+  const loadNotifications = async () => {
     try {
-      await api.verifyUser(userId, verified);
+      const data = await api.getNotifications(false, 50);
+      setNotifications(data.notifications || []);
+      setUnreadCount(data.unread_count || 0);
+    } catch (error) {
+      console.error('Failed to load notifications:', error);
+    }
+  };
+
+  const handleMarkRead = async (notifId: string) => {
+    try {
+      await api.markNotificationRead(notifId);
+      loadNotifications();
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      await api.markAllNotificationsRead();
+      loadNotifications();
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  const handleVerifyUser = async (userId: string, verified: boolean) => {
+    if (!isSuperAdmin) {
+      Alert.alert(
+        'Accès refusé',
+        'Seul un Super Admin peut vérifier les utilisateurs. Contactez votre administrateur.'
+      );
+      return;
+    }
+    try {
+      await api.verifyUser(userId, verified, user!._id);
       Alert.alert('Succès', verified ? 'Utilisateur vérifié' : 'Utilisateur rejeté');
       loadData();
-    } catch (error) {
-      Alert.alert('Erreur', 'Impossible de vérifier l\'utilisateur');
+    } catch (error: any) {
+      Alert.alert('Erreur', error?.message || 'Impossible de vérifier l\'utilisateur');
     }
   };
 
@@ -187,15 +240,35 @@ export default function AdminDashboard() {
           </View>
           <View>
             <Text style={styles.appName}>AgriConnect</Text>
-            <Text style={styles.headerSubtitle}>Panneau d'administration</Text>
+            <View style={styles.roleBadgeContainer}>
+              <View style={[
+                styles.roleBadge,
+                isSuperAdmin ? styles.roleBadgeSuper : styles.roleBadgeOperator
+              ]}>
+                <Ionicons
+                  name={isSuperAdmin ? 'shield-checkmark' : 'eye'}
+                  size={10}
+                  color={isSuperAdmin ? '#006400' : '#FF9500'}
+                />
+                <Text style={[
+                  styles.roleBadgeText,
+                  { color: isSuperAdmin ? '#006400' : '#FF9500' }
+                ]}>
+                  {isSuperAdmin ? 'Super Admin' : 'Opérateur'}
+                </Text>
+              </View>
+            </View>
           </View>
         </View>
-        <TouchableOpacity style={styles.notificationButton}>
+        <TouchableOpacity
+          style={styles.notificationButton}
+          onPress={() => setShowNotifications(true)}
+        >
           <Ionicons name="notifications" size={22} color="#006400" />
-          {(dashboard.open_disputes > 0 || dashboard.pending_verifications > 0) && (
+          {unreadCount > 0 && (
             <View style={styles.notificationBadge}>
               <Text style={styles.notificationBadgeText}>
-                {dashboard.open_disputes + dashboard.pending_verifications}
+                {unreadCount > 9 ? '9+' : unreadCount}
               </Text>
             </View>
           )}
@@ -442,41 +515,51 @@ export default function AdminDashboard() {
 
         {activeSection === 'users' && (
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>
-              Utilisateurs en attente ({pendingUsers.length})
-            </Text>
+            <View style={styles.sectionTitleRow}>
+              <Text style={styles.sectionTitle}>
+                Utilisateurs en attente ({pendingUsers.length})
+              </Text>
+              {!isSuperAdmin && (
+                <View style={styles.readOnlyBadge}>
+                  <Ionicons name="eye" size={12} color="#FF9500" />
+                  <Text style={styles.readOnlyText}>Lecture seule</Text>
+                </View>
+              )}
+            </View>
             {pendingUsers.length === 0 ? (
               <View style={styles.empty}>
                 <Text style={styles.emptyEmoji}>✅</Text>
                 <Text style={styles.emptyTitle}>Aucune vérification en attente</Text>
               </View>
             ) : (
-              pendingUsers.map((user: any) => (
-                <View key={user._id} style={styles.userCard}>
+              pendingUsers.map((pu: any) => (
+                <View key={pu._id} style={styles.userCard}>
                   <View style={styles.userAvatar}>
                     <Text style={styles.userAvatarText}>
-                      {user.name?.charAt(0).toUpperCase() || '?'}
+                      {pu.name?.charAt(0).toUpperCase() || '?'}
                     </Text>
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.userName}>{user.name}</Text>
-                    <Text style={styles.userInfo}>{user.phone}</Text>
+                    <Text style={styles.userName}>{pu.name}</Text>
+                    <Text style={styles.userInfo}>{pu.phone}</Text>
                     <View style={styles.userRoleTag}>
                       <Text style={styles.userRoleText}>
-                        {user.role === 'farmer' ? '👨‍🌾 Producteur' : '🛍️ Acheteur'}
+                        {pu.role === 'farmer' ? '👨‍🌾 Producteur' : '🛍️ Acheteur'}
                       </Text>
                     </View>
                   </View>
                   <View style={styles.userActions}>
                     <TouchableOpacity
-                      style={styles.rejectButton}
-                      onPress={() => handleVerifyUser(user._id, false)}
+                      style={[styles.rejectButton, !isSuperAdmin && styles.buttonDisabled]}
+                      onPress={() => handleVerifyUser(pu._id, false)}
+                      disabled={!isSuperAdmin}
                     >
-                      <Ionicons name="close" size={18} color="#FF3B30" />
+                      <Ionicons name="close" size={18} color={isSuperAdmin ? "#FF3B30" : "#CCC"} />
                     </TouchableOpacity>
                     <TouchableOpacity
-                      style={styles.approveButton}
-                      onPress={() => handleVerifyUser(user._id, true)}
+                      style={[styles.approveButton, !isSuperAdmin && styles.buttonDisabled]}
+                      onPress={() => handleVerifyUser(pu._id, true)}
+                      disabled={!isSuperAdmin}
                     >
                       <Ionicons name="checkmark" size={18} color="#FFFFFF" />
                     </TouchableOpacity>
@@ -506,6 +589,89 @@ export default function AdminDashboard() {
 
         <View style={{ height: 32 }} />
       </ScrollView>
+
+      {/* Notifications Modal */}
+      <Modal
+        visible={showNotifications}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowNotifications(false)}
+      >
+        <View style={styles.notifModalOverlay}>
+          <View style={styles.notifModalContent}>
+            <View style={styles.notifModalHandle} />
+            <View style={styles.notifModalHeader}>
+              <View>
+                <Text style={styles.notifModalTitle}>Notifications</Text>
+                <Text style={styles.notifModalSubtitle}>
+                  {unreadCount > 0 ? `${unreadCount} non lue(s)` : 'Tout est à jour'}
+                </Text>
+              </View>
+              <View style={styles.notifModalActions}>
+                {unreadCount > 0 && (
+                  <TouchableOpacity
+                    style={styles.markAllButton}
+                    onPress={handleMarkAllRead}
+                  >
+                    <Text style={styles.markAllButtonText}>Tout marquer lu</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  onPress={() => setShowNotifications(false)}
+                  style={styles.closeButton}
+                >
+                  <Ionicons name="close" size={22} color="#000" />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {notifications.length === 0 ? (
+              <View style={styles.notifEmpty}>
+                <Text style={styles.notifEmptyEmoji}>🔕</Text>
+                <Text style={styles.notifEmptyTitle}>Aucune notification</Text>
+                <Text style={styles.notifEmptySubtitle}>
+                  Les nouvelles alertes apparaîtront ici
+                </Text>
+              </View>
+            ) : (
+              <FlatList
+                data={notifications}
+                keyExtractor={(item: any) => item._id}
+                showsVerticalScrollIndicator={false}
+                renderItem={({ item }: any) => (
+                  <TouchableOpacity
+                    style={[
+                      styles.notifItem,
+                      !item.read && styles.notifItemUnread,
+                    ]}
+                    onPress={() => !item.read && handleMarkRead(item._id)}
+                  >
+                    <View style={[
+                      styles.notifIconContainer,
+                      item.priority === 'critical' && styles.notifIconCritical,
+                      item.priority === 'warning' && styles.notifIconWarning,
+                    ]}>
+                      <Text style={styles.notifIcon}>{item.icon}</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <View style={styles.notifItemHeader}>
+                        <Text style={styles.notifItemTitle}>{item.title}</Text>
+                        {!item.read && <View style={styles.notifUnreadDot} />}
+                      </View>
+                      <Text style={styles.notifItemMessage} numberOfLines={2}>
+                        {item.message}
+                      </Text>
+                      <Text style={styles.notifItemTime}>
+                        {getTimeAgo(item.created_at)}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                )}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1050,6 +1216,195 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   activityTime: {
+    fontSize: 11,
+    color: '#8E8E93',
+    fontWeight: '500',
+  },
+  // Role badge
+  roleBadgeContainer: {
+    marginTop: 3,
+  },
+  roleBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    alignSelf: 'flex-start',
+  },
+  roleBadgeSuper: {
+    backgroundColor: '#E8F5E9',
+  },
+  roleBadgeOperator: {
+    backgroundColor: '#FFF3E0',
+  },
+  roleBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  },
+  // Section title row
+  sectionTitleRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  readOnlyBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFF3E0',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+  },
+  readOnlyText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#FF9500',
+  },
+  buttonDisabled: {
+    opacity: 0.35,
+  },
+  // Notification Modal
+  notifModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+    justifyContent: 'flex-end',
+  },
+  notifModalContent: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    maxHeight: '85%',
+    minHeight: '50%',
+  },
+  notifModalHandle: {
+    width: 40,
+    height: 4,
+    backgroundColor: '#D0D0D0',
+    borderRadius: 2,
+    alignSelf: 'center',
+    marginBottom: 16,
+  },
+  notifModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  notifModalTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: '#000',
+    letterSpacing: -0.5,
+  },
+  notifModalSubtitle: {
+    fontSize: 12,
+    color: '#8E8E93',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  notifModalActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  markAllButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: '#E8F5E9',
+    borderRadius: 12,
+  },
+  markAllButtonText: {
+    color: '#006400',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  closeButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F5F5F7',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  notifEmpty: {
+    alignItems: 'center',
+    padding: 48,
+  },
+  notifEmptyEmoji: {
+    fontSize: 48,
+    marginBottom: 12,
+  },
+  notifEmptyTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#000',
+    marginBottom: 4,
+  },
+  notifEmptySubtitle: {
+    fontSize: 13,
+    color: '#8E8E93',
+  },
+  notifItem: {
+    flexDirection: 'row',
+    padding: 14,
+    borderRadius: 14,
+    marginBottom: 8,
+    backgroundColor: '#F5F5F7',
+    gap: 12,
+  },
+  notifItemUnread: {
+    backgroundColor: '#F0FBF3',
+    borderLeftWidth: 3,
+    borderLeftColor: '#006400',
+  },
+  notifIconContainer: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  notifIconCritical: {
+    backgroundColor: '#FFEBEE',
+  },
+  notifIconWarning: {
+    backgroundColor: '#FFF3E0',
+  },
+  notifIcon: {
+    fontSize: 20,
+  },
+  notifItemHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 2,
+  },
+  notifItemTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#000',
+    letterSpacing: -0.2,
+  },
+  notifUnreadDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#006400',
+  },
+  notifItemMessage: {
+    fontSize: 12,
+    color: '#666',
+    lineHeight: 16,
+    marginBottom: 4,
+  },
+  notifItemTime: {
     fontSize: 11,
     color: '#8E8E93',
     fontWeight: '500',

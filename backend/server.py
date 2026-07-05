@@ -103,6 +103,40 @@ class ProfileVerification(BaseModel):
     verified: bool
     note: Optional[str] = None
 
+class AdminRoleUpdate(BaseModel):
+    user_id: str
+    admin_role: str  # 'super_admin' or 'operator'
+
+# ===================== NOTIFICATION HELPERS =====================
+
+async def create_notification(
+    type: str,
+    title: str,
+    message: str,
+    priority: str = "info",  # 'info', 'warning', 'critical'
+    entity_id: Optional[str] = None,
+    entity_type: Optional[str] = None,
+    icon: str = "📌"
+):
+    """Create an admin notification"""
+    notification = {
+        "type": type,
+        "title": title,
+        "message": message,
+        "priority": priority,
+        "entity_id": entity_id,
+        "entity_type": entity_type,
+        "icon": icon,
+        "read": False,
+        "created_at": datetime.utcnow()
+    }
+    await db.notifications.insert_one(notification)
+
+def require_super_admin(user: dict):
+    """Check if user has super admin permissions"""
+    if user.get('admin_role') != 'super_admin':
+        raise HTTPException(status_code=403, detail="Super Admin access required")
+
 # ===================== AUTH ENDPOINTS =====================
 
 @api_router.post("/auth/request-otp")
@@ -183,6 +217,17 @@ async def register_user(user_data: UserRegistration):
     
     # Get created user
     user = await db.users.find_one({"_id": result.inserted_id})
+    
+    # Create notification for new user registration
+    await create_notification(
+        type="new_user",
+        title="Nouvel utilisateur",
+        message=f"{user_data.name} ({user_data.role}) attend une vérification",
+        priority="info",
+        entity_id=str(user['_id']),
+        entity_type="user",
+        icon="👤"
+    )
     
     return {
         "token": str(user['_id']),
@@ -364,6 +409,17 @@ async def create_order(order_data: OrderCreate, user_id: str):
     await db.offers.update_one(
         {"_id": ObjectId(order_data.offer_id)},
         {"$set": {"status": "reserved"}}
+    )
+    
+    # Create notification for new order
+    await create_notification(
+        type="new_order",
+        title="Nouvelle commande",
+        message=f"{user['name']} a commandé {order_data.quantity} {offer['unit']} de {offer['product']} ({int(total)} FCFA)",
+        priority="info",
+        entity_id=str(result.inserted_id),
+        entity_type="order",
+        icon="📦"
     )
     
     order = await db.orders.find_one({"_id": result.inserted_id})
@@ -561,8 +617,14 @@ async def get_pending_users():
     return [serialize_doc(user) for user in users]
 
 @api_router.put("/admin/users/verify")
-async def verify_user(verification: ProfileVerification):
-    """Verify a user profile"""
+async def verify_user(verification: ProfileVerification, admin_id: str):
+    """Verify a user profile (Super Admin only)"""
+    # Check admin permissions
+    admin = await db.users.find_one({"_id": ObjectId(admin_id)})
+    if not admin:
+        raise HTTPException(status_code=404, detail="Admin not found")
+    require_super_admin(admin)
+    
     await db.users.update_one(
         {"_id": ObjectId(verification.user_id)},
         {
@@ -594,15 +656,104 @@ async def create_dispute(dispute_data: DisputeCreate, user_id: str):
     if order['buyer_id'] != user_id and order['farmer_id'] != user_id:
         raise HTTPException(status_code=403, detail="Not authorized")
     
+    # Get user
+    user = await db.users.find_one({"_id": ObjectId(user_id)})
+    
     dispute_dict = dispute_data.dict()
     dispute_dict['raised_by'] = user_id
+    dispute_dict['raised_by_name'] = user['name'] if user else 'Unknown'
+    dispute_dict['order_product'] = order['product']
     dispute_dict['status'] = 'open'
     dispute_dict['created_at'] = datetime.utcnow()
     
     result = await db.disputes.insert_one(dispute_dict)
-    dispute = await db.disputes.find_one({"_id": result.inserted_id})
     
+    # Create critical notification for admins
+    await create_notification(
+        type="new_dispute",
+        title="⚠️ Nouveau litige",
+        message=f"{user['name']} a signalé un problème sur la commande de {order['product']}: {dispute_data.reason[:50]}",
+        priority="critical",
+        entity_id=str(result.inserted_id),
+        entity_type="dispute",
+        icon="⚠️"
+    )
+    
+    dispute = await db.disputes.find_one({"_id": result.inserted_id})
     return serialize_doc(dispute)
+
+# ===================== NOTIFICATION ENDPOINTS =====================
+
+@api_router.get("/admin/notifications")
+async def get_notifications(unread_only: bool = False, limit: int = 50):
+    """Get admin notifications"""
+    query = {}
+    if unread_only:
+        query['read'] = False
+    
+    notifications = await db.notifications.find(query).sort('created_at', -1).limit(limit).to_list(limit)
+    
+    # Get unread count
+    unread_count = await db.notifications.count_documents({"read": False})
+    
+    return {
+        "notifications": [serialize_doc(n) for n in notifications],
+        "unread_count": unread_count
+    }
+
+@api_router.put("/admin/notifications/{notification_id}/read")
+async def mark_notification_read(notification_id: str):
+    """Mark a notification as read"""
+    await db.notifications.update_one(
+        {"_id": ObjectId(notification_id)},
+        {"$set": {"read": True, "read_at": datetime.utcnow()}}
+    )
+    return {"success": True}
+
+@api_router.put("/admin/notifications/read-all")
+async def mark_all_notifications_read():
+    """Mark all notifications as read"""
+    result = await db.notifications.update_many(
+        {"read": False},
+        {"$set": {"read": True, "read_at": datetime.utcnow()}}
+    )
+    return {"success": True, "count": result.modified_count}
+
+# ===================== ADMIN ROLE ENDPOINTS =====================
+
+@api_router.put("/admin/set-role")
+async def set_admin_role(role_update: AdminRoleUpdate, admin_id: str):
+    """Set admin role for a user (Super Admin only)"""
+    # Check permissions
+    admin = await db.users.find_one({"_id": ObjectId(admin_id)})
+    if not admin:
+        raise HTTPException(status_code=404, detail="Admin not found")
+    require_super_admin(admin)
+    
+    if role_update.admin_role not in ['super_admin', 'operator']:
+        raise HTTPException(status_code=400, detail="Invalid admin role")
+    
+    await db.users.update_one(
+        {"_id": ObjectId(role_update.user_id)},
+        {"$set": {"admin_role": role_update.admin_role, "role": "admin"}}
+    )
+    
+    user = await db.users.find_one({"_id": ObjectId(role_update.user_id)})
+    return serialize_doc(user)
+
+@api_router.post("/admin/self-promote/{user_id}")
+async def self_promote_admin(user_id: str, admin_role: str = 'super_admin'):
+    """Demo endpoint: Self-promote to admin (super_admin or operator)"""
+    if admin_role not in ['super_admin', 'operator']:
+        raise HTTPException(status_code=400, detail="Invalid admin role")
+    
+    await db.users.update_one(
+        {"_id": ObjectId(user_id)},
+        {"$set": {"admin_role": admin_role}}
+    )
+    
+    user = await db.users.find_one({"_id": ObjectId(user_id)})
+    return serialize_doc(user)
 
 # Include the router in the main app
 app.include_router(api_router)
