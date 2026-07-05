@@ -1,5 +1,11 @@
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
 
+// Convert HTTP URL to WebSocket URL
+export const getWebSocketUrl = () => {
+  if (!BACKEND_URL) return '';
+  return BACKEND_URL.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') + '/api/ws/admin';
+};
+
 export const api = {
   // Auth endpoints
   requestOTP: async (phone: string) => {
@@ -81,11 +87,6 @@ export const api = {
   },
 
   // Admin endpoints
-  getDashboard: async () => {
-    const response = await fetch(`${BACKEND_URL}/api/admin/dashboard`);
-    return response.json();
-  },
-
   getRecentOrders: async (limit: number = 10) => {
     const response = await fetch(`${BACKEND_URL}/api/admin/orders/recent?limit=${limit}`);
     return response.json();
@@ -115,6 +116,11 @@ export const api = {
     const response = await fetch(
       `${BACKEND_URL}/api/admin/notifications?unread_only=${unreadOnly}&limit=${limit}`
     );
+    return response.json();
+  },
+
+  getDashboard: async (days: number = 7) => {
+    const response = await fetch(`${BACKEND_URL}/api/admin/dashboard?days=${days}`);
     return response.json();
   },
 

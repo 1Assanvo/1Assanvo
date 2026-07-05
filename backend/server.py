@@ -1,12 +1,14 @@
-from fastapi import FastAPI, APIRouter, HTTPException, status
+from fastapi import FastAPI, APIRouter, HTTPException, status, WebSocket, WebSocketDisconnect
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
+import json
 import logging
+import asyncio
 from pathlib import Path
 from pydantic import BaseModel, Field
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Set
 from datetime import datetime, timedelta
 from bson import ObjectId
 import random
@@ -24,6 +26,33 @@ app = FastAPI()
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
+
+# ===================== WEBSOCKET MANAGER =====================
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: Set[WebSocket] = set()
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.add(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.discard(websocket)
+
+    async def broadcast(self, message: dict):
+        """Broadcast a message to all connected admin clients"""
+        disconnected = set()
+        for connection in self.active_connections:
+            try:
+                await connection.send_json(message)
+            except Exception:
+                disconnected.add(connection)
+        # Clean up dead connections
+        for conn in disconnected:
+            self.active_connections.discard(conn)
+
+manager = ConnectionManager()
 
 # Helper function to convert ObjectId to string
 def serialize_doc(doc):
@@ -118,7 +147,7 @@ async def create_notification(
     entity_type: Optional[str] = None,
     icon: str = "📌"
 ):
-    """Create an admin notification"""
+    """Create an admin notification and broadcast via WebSocket"""
     notification = {
         "type": type,
         "title": title,
@@ -130,7 +159,18 @@ async def create_notification(
         "read": False,
         "created_at": datetime.utcnow()
     }
-    await db.notifications.insert_one(notification)
+    result = await db.notifications.insert_one(notification)
+    
+    # Broadcast to connected admins
+    broadcast_data = {
+        "event": "new_notification",
+        "notification": {
+            **notification,
+            "_id": str(result.inserted_id),
+            "created_at": notification["created_at"].isoformat()
+        }
+    }
+    await manager.broadcast(broadcast_data)
 
 def require_super_admin(user: dict):
     """Check if user has super admin permissions"""
@@ -490,8 +530,12 @@ async def update_order_status(order_id: str, status_update: OrderStatusUpdate, u
 # ===================== ADMIN ENDPOINTS =====================
 
 @api_router.get("/admin/dashboard")
-async def get_admin_dashboard():
-    """Get admin dashboard metrics with detailed data"""
+async def get_admin_dashboard(days: int = 7):
+    """Get admin dashboard metrics with detailed data. `days` = period length for chart (7, 30, 90, 365)"""
+    # Validate days parameter
+    if days not in [7, 14, 30, 90, 365]:
+        days = 7
+    
     # Total users
     total_users = await db.users.count_documents({})
     farmers = await db.users.count_documents({"role": "farmer"})
@@ -515,21 +559,65 @@ async def get_admin_dashboard():
     delivered = len([o for o in orders if o['status'] in ['delivered', 'completed']])
     delivery_rate = (delivered / total_orders * 100) if total_orders > 0 else 0
     
-    # GMV last 7 days breakdown
+    # GMV chart data based on selected period
     now = datetime.utcnow()
-    gmv_7days = []
-    for i in range(6, -1, -1):
-        day_start = (now - timedelta(days=i)).replace(hour=0, minute=0, second=0, microsecond=0)
-        day_end = day_start + timedelta(days=1)
-        day_orders = [o for o in orders if isinstance(o.get('created_at'), datetime) 
-                     and day_start <= o['created_at'] < day_end]
-        gmv_7days.append({
-            "date": day_start.strftime("%d/%m"),
-            "gmv": sum(o['total'] for o in day_orders),
-            "orders": len(day_orders)
-        })
+    gmv_period = []
     
-    # Today's GMV vs Yesterday
+    # Determine grouping: hourly for 1 day, daily for 7-30 days, weekly for 90+ days
+    if days <= 7:
+        # Daily breakdown
+        for i in range(days - 1, -1, -1):
+            period_start = (now - timedelta(days=i)).replace(hour=0, minute=0, second=0, microsecond=0)
+            period_end = period_start + timedelta(days=1)
+            period_orders = [o for o in orders if isinstance(o.get('created_at'), datetime) 
+                            and period_start <= o['created_at'] < period_end]
+            gmv_period.append({
+                "date": period_start.strftime("%d/%m"),
+                "gmv": sum(o['total'] for o in period_orders),
+                "orders": len(period_orders)
+            })
+    elif days <= 30:
+        # Daily breakdown for 14-30 days
+        for i in range(days - 1, -1, -1):
+            period_start = (now - timedelta(days=i)).replace(hour=0, minute=0, second=0, microsecond=0)
+            period_end = period_start + timedelta(days=1)
+            period_orders = [o for o in orders if isinstance(o.get('created_at'), datetime) 
+                            and period_start <= o['created_at'] < period_end]
+            gmv_period.append({
+                "date": period_start.strftime("%d/%m"),
+                "gmv": sum(o['total'] for o in period_orders),
+                "orders": len(period_orders)
+            })
+    else:
+        # Weekly breakdown for longer periods
+        weeks = days // 7
+        for i in range(weeks - 1, -1, -1):
+            period_start = (now - timedelta(days=(i+1)*7)).replace(hour=0, minute=0, second=0, microsecond=0)
+            period_end = period_start + timedelta(days=7)
+            period_orders = [o for o in orders if isinstance(o.get('created_at'), datetime) 
+                            and period_start <= o['created_at'] < period_end]
+            gmv_period.append({
+                "date": period_start.strftime("S%V"),  # Week number
+                "gmv": sum(o['total'] for o in period_orders),
+                "orders": len(period_orders)
+            })
+    
+    # Period totals
+    period_start_date = now - timedelta(days=days)
+    period_orders = [o for o in orders if isinstance(o.get('created_at'), datetime) 
+                     and o['created_at'] >= period_start_date]
+    period_gmv = sum(o['total'] for o in period_orders)
+    period_orders_count = len(period_orders)
+    
+    # Previous period comparison (same length)
+    prev_period_start = now - timedelta(days=days * 2)
+    prev_period_end = period_start_date
+    prev_orders = [o for o in orders if isinstance(o.get('created_at'), datetime) 
+                   and prev_period_start <= o['created_at'] < prev_period_end]
+    prev_gmv = sum(o['total'] for o in prev_orders)
+    period_growth = ((period_gmv - prev_gmv) / prev_gmv * 100) if prev_gmv > 0 else (100 if period_gmv > 0 else 0)
+    
+    # Today's GMV vs Yesterday (always show)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     yesterday_start = today_start - timedelta(days=1)
     today_gmv = sum(o['total'] for o in orders if isinstance(o.get('created_at'), datetime) 
@@ -564,7 +652,14 @@ async def get_admin_dashboard():
             "completed": orders_completed,
             "delivery_rate": round(delivery_rate, 1)
         },
-        "gmv_7days": gmv_7days,
+        "period": {
+            "days": days,
+            "gmv": period_gmv,
+            "orders": period_orders_count,
+            "growth": round(period_growth, 1)
+        },
+        "gmv_period": gmv_period,
+        "gmv_7days": gmv_period if days == 7 else [],  # backward compatibility
         "pending_verifications": pending_verifications,
         "open_disputes": open_disputes
     }
@@ -754,6 +849,40 @@ async def self_promote_admin(user_id: str, admin_role: str = 'super_admin'):
     
     user = await db.users.find_one({"_id": ObjectId(user_id)})
     return serialize_doc(user)
+
+# ===================== WEBSOCKET ENDPOINT =====================
+
+@api_router.websocket("/ws/admin")
+async def websocket_admin(websocket: WebSocket):
+    """WebSocket endpoint for real-time admin notifications"""
+    await manager.connect(websocket)
+    try:
+        # Send initial connection confirmation
+        await websocket.send_json({
+            "event": "connected",
+            "message": "Connected to admin WebSocket",
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        
+        # Keep connection alive with periodic pings
+        while True:
+            try:
+                # Wait for messages (ping/pong or subscription updates)
+                data = await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
+                # Echo back any client messages for keepalive
+                if data == "ping":
+                    await websocket.send_json({"event": "pong"})
+            except asyncio.TimeoutError:
+                # Send heartbeat to keep connection alive
+                try:
+                    await websocket.send_json({"event": "heartbeat", "timestamp": datetime.utcnow().isoformat()})
+                except Exception:
+                    break
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+    except Exception as e:
+        logging.error(f"WebSocket error: {e}")
+        manager.disconnect(websocket)
 
 # Include the router in the main app
 app.include_router(api_router)

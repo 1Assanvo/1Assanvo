@@ -11,10 +11,11 @@ import {
   Dimensions,
   Modal,
   FlatList,
+  Animated,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { api } from '../../src/api/client';
+import { api, getWebSocketUrl } from '../../src/api/client';
 import { useAuth } from '../../src/contexts/AuthContext';
 import Svg, { Path, Circle, Line } from 'react-native-svg';
 
@@ -51,7 +52,12 @@ export default function AdminDashboard() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [loading, setLoading] = useState(false);
   const [activeSection, setActiveSection] = useState<'dashboard' | 'orders' | 'users' | 'activity'>('dashboard');
-  const pollIntervalRef = useRef<any>(null);
+  const [dateRange, setDateRange] = useState<number>(7);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [newNotifPulse, setNewNotifPulse] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimeoutRef = useRef<any>(null);
+  const pulseAnim = useRef(new Animated.Value(1)).current;
 
   // Determine admin role
   const adminRole = user?.admin_role || 'operator';
@@ -59,19 +65,106 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     loadData();
-    // Start polling for notifications every 15 seconds
     loadNotifications();
-    pollIntervalRef.current = setInterval(loadNotifications, 15000);
+    connectWebSocket();
     return () => {
-      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      disconnectWebSocket();
     };
   }, []);
+
+  useEffect(() => {
+    // Reload dashboard when date range changes
+    if (dashboard) {
+      loadDashboardOnly();
+    }
+  }, [dateRange]);
+
+  const connectWebSocket = () => {
+    try {
+      const wsUrl = getWebSocketUrl();
+      if (!wsUrl) return;
+
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        console.log('[WS] Connected');
+        setWsConnected(true);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          console.log('[WS] Message:', data.event);
+
+          if (data.event === 'new_notification') {
+            // Add new notification to the list
+            setNotifications((prev) => [data.notification, ...prev]);
+            setUnreadCount((prev) => prev + 1);
+            triggerPulse();
+          } else if (data.event === 'connected') {
+            setWsConnected(true);
+          }
+        } catch (err) {
+          console.warn('[WS] Parse error:', err);
+        }
+      };
+
+      ws.onerror = (error) => {
+        console.warn('[WS] Error:', error);
+      };
+
+      ws.onclose = () => {
+        console.log('[WS] Disconnected, reconnecting in 3s...');
+        setWsConnected(false);
+        // Auto-reconnect after 3 seconds
+        reconnectTimeoutRef.current = setTimeout(connectWebSocket, 3000);
+      };
+    } catch (error) {
+      console.error('[WS] Connect failed:', error);
+    }
+  };
+
+  const disconnectWebSocket = () => {
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+    }
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+  };
+
+  const triggerPulse = () => {
+    setNewNotifPulse(true);
+    Animated.sequence([
+      Animated.timing(pulseAnim, {
+        toValue: 1.3,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+      Animated.timing(pulseAnim, {
+        toValue: 1,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+    ]).start(() => setNewNotifPulse(false));
+  };
+
+  const loadDashboardOnly = async () => {
+    try {
+      const dashData = await api.getDashboard(dateRange);
+      setDashboard(dashData);
+    } catch (error) {
+      console.error('Failed to load dashboard:', error);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
     try {
       const [dashData, ordersData, activityData, pendingData] = await Promise.all([
-        api.getDashboard(),
+        api.getDashboard(dateRange),
         api.getRecentOrders(10),
         api.getActivityFeed(20),
         api.getPendingUsers(),
@@ -148,16 +241,16 @@ export default function AdminDashboard() {
 
   // GMV Chart Component
   const GmvChart = () => {
-    if (!dashboard?.gmv_7days || dashboard.gmv_7days.length === 0) return null;
+    const dataPoints = dashboard?.gmv_period || dashboard?.gmv_7days || [];
+    if (dataPoints.length === 0) return null;
 
     const chartWidth = SCREEN_WIDTH - 64;
     const chartHeight = 160;
     const padding = 20;
-    const dataPoints = dashboard.gmv_7days;
     const maxGmv = Math.max(...dataPoints.map((d: any) => d.gmv), 1);
 
     const points = dataPoints.map((point: any, index: number) => {
-      const x = padding + (index * (chartWidth - padding * 2)) / (dataPoints.length - 1);
+      const x = padding + (index * (chartWidth - padding * 2)) / Math.max(dataPoints.length - 1, 1);
       const y = chartHeight - padding - ((point.gmv / maxGmv) * (chartHeight - padding * 2));
       return { x, y, ...point };
     });
@@ -173,6 +266,9 @@ export default function AdminDashboard() {
 
     // Fill path
     const fillPath = `${pathData} L ${points[points.length - 1].x} ${chartHeight - padding} L ${points[0].x} ${chartHeight - padding} Z`;
+
+    // Determine label frequency (show every Nth label for longer periods)
+    const labelSkip = Math.max(1, Math.floor(points.length / 7));
 
     return (
       <View style={styles.chartContainer}>
@@ -197,8 +293,8 @@ export default function AdminDashboard() {
           {/* Line */}
           <Path d={pathData} stroke="#006400" strokeWidth={3} fill="none" />
 
-          {/* Points */}
-          {points.map((point: any, i: number) => (
+          {/* Points - only show for shorter periods */}
+          {dataPoints.length <= 14 && points.map((point: any, i: number) => (
             <Circle
               key={i}
               cx={point.x}
@@ -213,12 +309,29 @@ export default function AdminDashboard() {
 
         <View style={styles.chartLabels}>
           {points.map((point: any, i: number) => (
-            <Text key={i} style={styles.chartLabel}>{point.date}</Text>
+            <Text
+              key={i}
+              style={[
+                styles.chartLabel,
+                i % labelSkip !== 0 && i !== points.length - 1 && { opacity: 0 }
+              ]}
+            >
+              {point.date}
+            </Text>
           ))}
         </View>
       </View>
     );
   };
+
+  // Date range presets
+  const DATE_RANGES = [
+    { days: 7, label: '7J' },
+    { days: 14, label: '14J' },
+    { days: 30, label: '30J' },
+    { days: 90, label: '90J' },
+    { days: 365, label: '1A' },
+  ];
 
   if (!dashboard) {
     return (
